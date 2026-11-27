@@ -1,0 +1,16 @@
+# Build outputs
+/build/
+/dist/
+/.gradle/
+
+# Ghidra projects and run outputs
+*.gpr
+*.rep/
+*.lock
+*.lock~
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
