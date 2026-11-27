@@ -21,7 +21,7 @@ Discuss Game Boy Advance reverse engineering, report bugs, or get help with your
     - `OAM` (`0x07000000`, 1 KiB, RW)
     - `ROM` (`0x08000000`, ROM bytes, RX)
     - `SRAM` (`0x0E000000`, 64 KiB, RW)
-  - Pre-labels 90+ canonical GBA MMIO/video/DMA/timer/sound/SIO/keypad/interrupt registers (`REG_DISPCNT`, `REG_DISPSTAT`, `REG_VCOUNT`, `REG_BG0CNT..BG3CNT`, `REG_SOUNDCNT_L/H/X`, `REG_FIFO_A/B`, `REG_DMA0..3`, `REG_TM0..3`, `REG_KEYINPUT`, `REG_IE/IF/IME`, etc.).
+  - Pre-labels **104** canonical GBA MMIO/video/DMA/timer/sound/SIO/keypad/interrupt registers (`REG_DISPCNT`, `REG_DISPSTAT`, `REG_VCOUNT`, `REG_BG0CNT..BG3CNT`, `REG_SOUNDCNT_L/H/X`, `REG_FIFO_A/B`, `REG_DMA0..3`, `REG_TM0..3`, `REG_KEYINPUT`, `REG_IE/IF/IME`, etc.).
   - Parses and comments the 192-byte cartridge header at `0x08000000`.
   - Always seeds the primary ARM `crt0` at `0x08000000` (`TMode=0`, `gba_rom_entry`) and auto-detects bank-aligned multi-cart secondary `crt0` entries (`>= 0x10000`, 64 KiB step).
 - **`GbaBiosSwiAnalyzer`** (`AbstractAnalyzer`):
@@ -52,11 +52,14 @@ Once installed in your Ghidra user extensions directory, `GbaRomLoader` is selec
 
 ```sh
 export GHIDRA_INSTALL_DIR=/path/to/ghidra_12.1.3_PUBLIC
+export GHIDRA_HEADLESS_MAXMEM=4G
 $GHIDRA_INSTALL_DIR/support/analyzeHeadless <proj_dir> <project_name> \
   -import game.gba \
   -preScript SeedGbaCdlScript.java game.cdl.gz \
   -postScript ExportGbaDecomp.java out/decompiled.c.gz out/decomp_meta.json 15 240 out/functions.tsv
 ```
+
+> **Heap note (Ghidra 12.1.3):** Set `GHIDRA_HEADLESS_MAXMEM` (not `MAXMEM`) when analyzing large 16–32 MiB ROMs so `analyzeHeadless` does not default to a 2 GiB heap.
 
 In the GUI, you can also configure `.cdl`, `.cdl.gz`, or `.tsv` seed paths directly under **Analysis Options → GBA CDL/Trace Execution Evidence**.
 
