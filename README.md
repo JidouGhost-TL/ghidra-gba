@@ -27,9 +27,9 @@ Discuss Game Boy Advance reverse engineering, report bugs, or get help with your
 - **`GbaBiosSwiAnalyzer`** (`AbstractAnalyzer`):
   - Scans decoded ARM and Thumb `swi` / `svc` instructions and annotates all canonical GBA BIOS SWI calls (`0x00` `SoftReset` .. `0x2A` `SoundGetJumpList`, including `VBlankIntrWait`, `Div`, `CpuSet`, `CpuFastSet`, `LZ77UnCompWram`, `LZ77UnCompVram`, `HuffUnComp`, `RLUnCompWram`, `RLUnCompVram`) with EOL comments, analysis bookmarks, and non-primary `GBA_BIOS` labels.
 - **`GbaCdlSeedAnalyzer` & `SeedGbaCdlScript.java`**:
-  - Two-pass `TMode` ARM/Thumb execution-evidence seeder supporting both TSV PC lists (`address_hex \t arm|thumb [\t label]`) and unified `.cdl` / `.cdl.gz` bitmasks (`CDL_CODE=0x01`, stripping an optional 9-byte `CDLv2` header) without `ContextChangeException`.
-- **`ExportGbaDecomp.java`**:
-  - Atomically exports exact non-contiguous `func.getBody()` ranges to `functions.tsv` before running a time-capped `decompiled.c.gz` + `decomp_meta.json` export.
+  - Two-pass `TMode` ARM/Thumb execution-evidence seeder supporting both TSV PC lists (`address_hex \t arm|thumb [\t label]`) and unified `.cdl` / `.cdl.gz` bitmasks (`CDL_CODE=0x01`, stripping an optional 9-byte `CDLv2` header) without `ContextChangeException`, skipping addresses inside `>= 64 B` `0x00`/`0xFF` padding runs.
+- **`GbaPaddingClipper` & `ExportGbaDecomp.java`**:
+  - Atomically exports exact non-contiguous `func.getBody()` ranges to `functions.tsv` — clipping any `>= 64 B` contiguous `0x00` (`andeq r0, r0, r0` slide) or `0xFF` ROM padding run while preserving short `< 64 B` literal pools — before running a time-capped `decompiled.c.gz` + `decomp_meta.json` export.
 
 ## Requirements
 

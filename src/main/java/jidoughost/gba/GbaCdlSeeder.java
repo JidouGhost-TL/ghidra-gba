@@ -177,6 +177,10 @@ public final class GbaCdlSeeder {
             if (!mem.contains(addr) || seeds.containsKey(addr)) {
                 continue;
             }
+            if (GbaPaddingClipper.isMemoryAddressInPaddingRun(
+                    mem, addr, GbaPaddingClipper.DEFAULT_MIN_PADDING_RUN)) {
+                continue;
+            }
             boolean isArm = inferArmMode(mem, space, alignedStart, runLen);
             seeds.put(addr, new Seed(addr, !isArm, null));
             added++;
@@ -210,7 +214,9 @@ public final class GbaCdlSeeder {
                 boolean isThumb = parts[1].trim().equalsIgnoreCase("thumb");
                 String label = (parts.length >= 3 && !parts[2].trim().isEmpty()) ? parts[2].trim() : null;
                 Address addr = space.getAddress(addrVal);
-                if (mem.contains(addr) && !seeds.containsKey(addr)) {
+                if (mem.contains(addr) && !seeds.containsKey(addr)
+                        && !GbaPaddingClipper.isMemoryAddressInPaddingRun(
+                            mem, addr, GbaPaddingClipper.DEFAULT_MIN_PADDING_RUN)) {
                     seeds.put(addr, new Seed(addr, isThumb, label));
                     added++;
                 }

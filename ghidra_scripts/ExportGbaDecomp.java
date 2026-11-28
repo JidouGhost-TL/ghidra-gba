@@ -22,6 +22,7 @@ import java.io.FileWriter;
 import java.io.OutputStreamWriter;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.zip.GZIPOutputStream;
 
 import ghidra.app.decompiler.DecompInterface;
@@ -40,6 +41,7 @@ import ghidra.program.model.listing.ProgramContext;
 import ghidra.program.model.mem.Memory;
 import ghidra.program.model.mem.MemoryBlock;
 import jidoughost.gba.GbaHardware;
+import jidoughost.gba.GbaPaddingClipper;
 import jidoughost.gba.GbaRomLoader;
 
 public class ExportGbaDecomp extends GhidraScript {
@@ -72,6 +74,8 @@ public class ExportGbaDecomp extends GhidraScript {
         int funcs;
         long bytes;
         int ranges;
+        long clippedBytes;
+        int skippedPaddingFuncs;
         long ms;
     }
 
@@ -84,6 +88,7 @@ public class ExportGbaDecomp extends GhidraScript {
         long t0 = System.currentTimeMillis();
         FunctionManager fm = currentProgram.getFunctionManager();
         ProgramContext ctx = currentProgram.getProgramContext();
+        Memory mem = currentProgram.getMemory();
         Register tmodeReg = ctx.getRegister("TMode");
 
         FunctionsExportStats st = new FunctionsExportStats();
@@ -101,7 +106,7 @@ public class ExportGbaDecomp extends GhidraScript {
                 Function func = it.next();
                 Address entry = func.getEntryPoint();
                 AddressSetView body = func.getBody();
-                long numBytes = body.getNumAddresses();
+                long rawBytes = body.getNumAddresses();
 
                 String mode = "arm";
                 if (tmodeReg != null) {
@@ -112,24 +117,37 @@ public class ExportGbaDecomp extends GhidraScript {
                 }
 
                 StringBuilder rangesSb = new StringBuilder();
+                long clippedFuncBytes = 0L;
+                int funcRanges = 0;
                 AddressRangeIterator rit = body.getAddressRanges();
                 while (rit.hasNext()) {
                     AddressRange r = rit.next();
-                    long s = r.getMinAddress().getOffset();
-                    long len = r.getLength();
-                    if (rangesSb.length() > 0) {
-                        rangesSb.append(';');
+                    List<GbaPaddingClipper.ByteRange> kept = GbaPaddingClipper.clipMemoryRange(
+                        mem, r.getMinAddress(), r.getLength(), GbaPaddingClipper.DEFAULT_MIN_PADDING_RUN
+                    );
+                    for (GbaPaddingClipper.ByteRange seg : kept) {
+                        if (rangesSb.length() > 0) {
+                            rangesSb.append(';');
+                        }
+                        rangesSb.append(String.format("%08x:%d", seg.startOffset(), seg.length()));
+                        clippedFuncBytes += seg.length();
+                        funcRanges++;
                     }
-                    rangesSb.append(String.format("%08x:%d", s, len));
-                    st.ranges++;
+                }
+
+                st.clippedBytes += Math.max(0L, rawBytes - clippedFuncBytes);
+                if (clippedFuncBytes == 0L) {
+                    st.skippedPaddingFuncs++;
+                    continue;
                 }
 
                 bw.write(String.format(
                     "%08x\t%s\t%d\t%s\t%s\n",
-                    entry.getOffset(), mode, numBytes, rangesSb.toString(), func.getName()
+                    entry.getOffset(), mode, clippedFuncBytes, rangesSb.toString(), func.getName()
                 ));
                 st.funcs++;
-                st.bytes += numBytes;
+                st.bytes += clippedFuncBytes;
+                st.ranges += funcRanges;
             }
         }
 
@@ -142,8 +160,8 @@ public class ExportGbaDecomp extends GhidraScript {
 
         st.ms = System.currentTimeMillis() - t0;
         println(String.format(
-            "ExportGbaDecomp: functions.tsv funcs=%d bytes=%d ranges=%d export_ms=%d",
-            st.funcs, st.bytes, st.ranges, st.ms
+            "ExportGbaDecomp: functions.tsv funcs=%d bytes=%d ranges=%d clipped_padding_bytes=%d skipped_padding_funcs=%d export_ms=%d",
+            st.funcs, st.bytes, st.ranges, st.clippedBytes, st.skippedPaddingFuncs, st.ms
         ));
         return st;
     }
@@ -260,6 +278,8 @@ public class ExportGbaDecomp extends GhidraScript {
             + "  \"discovered_funcs\": %d,\n"
             + "  \"discovered_bytes\": %d,\n"
             + "  \"discovered_ranges\": %d,\n"
+            + "  \"clipped_padding_bytes\": %d,\n"
+            + "  \"skipped_padding_funcs\": %d,\n"
             + "  \"functions_tsv_ms\": %d,\n"
             + "  \"decomp_attempted\": %d,\n"
             + "  \"ok_funcs\": %d,\n"
@@ -272,6 +292,8 @@ public class ExportGbaDecomp extends GhidraScript {
             fnStats.funcs,
             fnStats.bytes,
             fnStats.ranges,
+            fnStats.clippedBytes,
+            fnStats.skippedPaddingFuncs,
             fnStats.ms,
             decompAttempted,
             okFuncs,
