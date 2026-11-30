@@ -183,6 +183,23 @@ public final class GbaHardware {
         return addrVal;
     }
 
+    /** True if {@code addrVal} lies in the GBA cartridge ROM Wait State 0..2 window. */
+    public static boolean isRomAddress(long addrVal) {
+        return addrVal >= ROM_BASE && addrVal < ROM_MIRROR_LIMIT;
+    }
+
+    /** True if {@code addrVal} lies in GBA EWRAM or IWRAM (executable RAM). */
+    public static boolean isExecRamAddress(long addrVal) {
+        return (addrVal >= EWRAM_BASE && addrVal < EWRAM_BASE + EWRAM_SIZE)
+            || (addrVal >= IWRAM_BASE && addrVal < IWRAM_BASE + IWRAM_SIZE);
+    }
+
+    /** True if {@code addrVal} falls inside the primary protected GBA header data range (0x08000004..0x080000BF). */
+    public static boolean isProtectedHeaderAddress(long addrVal) {
+        long norm = normalizeRomAddress(addrVal);
+        return norm >= (ROM_BASE + LOGO_OFFSET) && norm < (ROM_BASE + HEADER_SIZE);
+    }
+
     /** Canonical GBA MMIO / video hardware register definition. */
     public record MmioRegister(long address, String name, String description) {
     }

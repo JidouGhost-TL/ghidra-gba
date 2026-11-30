@@ -26,10 +26,38 @@ Discuss Game Boy Advance reverse engineering, report bugs, or get help with your
   - Always seeds the primary ARM `crt0` at `0x08000000` (`TMode=0`, `gba_rom_entry`) and auto-detects bank-aligned multi-cart secondary `crt0` entries (`>= 0x10000`, 64 KiB step).
 - **`GbaBiosSwiAnalyzer`** (`AbstractAnalyzer`):
   - Scans decoded ARM and Thumb `swi` / `svc` instructions and annotates all canonical GBA BIOS SWI calls (`0x00` `SoftReset` .. `0x2A` `SoundGetJumpList`, including `VBlankIntrWait`, `Div`, `CpuSet`, `CpuFastSet`, `LZ77UnCompWram`, `LZ77UnCompVram`, `HuffUnComp`, `RLUnCompWram`, `RLUnCompVram`) with EOL comments, analysis bookmarks, and non-primary `GBA_BIOS` labels.
+- **`GbaThumbSwitchAnalyzer`** (`AbstractAnalyzer`, new in `v0.2.0`):
+  - Recovers inline Thumb switch-table dispatchers strictly from already-disassembled code across the three empirical GBA compiler idioms:
+    - GCC / `agbcc` 5-instruction 32-bit pointer tables (`lsls; ldr [pc]; adds; ldr; mov pc`)
+    - GCC 3.x fused 4-instruction 32-bit pointer tables (`ldr [pc]; lsls; ldr [rS, rZ]; mov pc`)
+    - ARM ADS / SDT 8-bit PC-relative byte-offset tables (`adr; ldrb; lsls #1; add pc`)
+  - Bound-checks case counts from preceding `cmp` + `bhi`/`bcs`/`bgt`/`bge` (or inverted `bls`/`ble`/`bcc`/`blt` + `b`) guards, validates targets against the enclosing ROM block and padding-run guards, types jump tables, wires `COMPUTED_JUMP` references, and writes Ghidra `JumpTable` overrides.
+- **`GbaVeneerAnalyzer`** (`AbstractAnalyzer`, new in `v0.2.0`):
+  - Labels GCC 4-byte-nop (`bx rN; nop`), packed 2-byte Thumb, and ARM 4-byte `__call_via_rX` indirect-call veneers.
+  - Resolves SN Systems ProDG Thumb long-branch veneers (`push {r0}; ldr r0, [pc, #8]; mov ip, r0; pop {r0}; bx ip`), typing the literal target pointer, wiring jump references, and linking ROM targets as thunks.
+- **`GbaRuntimeLibraryAnalyzer`** (`AbstractAnalyzer`, new in `v0.2.0`):
+  - Auto-labels canonical `libagbsyscall.a` Thumb `swi #N; bx lr` wrappers (`SoftReset`..`SoundGetJumpList`), `libgcc` Thumb/ARM `__divsi3`/`__udivsi3`/`__modsi3`/`__umodsi3`, `newlib` `memcpy`/`memset`, and ARM ADS `__rt_sdiv`/`__rt_udiv`/`__rt_udiv10`/`__rt_memcpy`/`__rt_memcpy_w`/`__rt_memclr`/`__rt_memclr_w` (including 4-byte Thumb-to-ARM `bx pc; nop` interworking stubs).
+- **`GbaO0FrameAnalyzer`** (`AbstractAnalyzer`, new in `v0.2.0`):
+  - Recognizes unoptimized (`-O0`) Thumb frame-pointer prologues (`push {r7, lr}; mov r7, sp`) in already-disassembled code and creates clean function boundaries without re-enabling speculative scanning.
 - **`GbaCdlSeedAnalyzer` & `SeedGbaCdlScript.java`**:
   - Two-pass `TMode` ARM/Thumb execution-evidence seeder supporting both TSV PC lists (`address_hex \t arm|thumb [\t label]`) and unified `.cdl` / `.cdl.gz` bitmasks (`CDL_CODE=0x01`, stripping an optional 9-byte `CDLv2` header) without `ContextChangeException`, skipping addresses inside `>= 64 B` `0x00`/`0xFF` padding runs.
 - **`GbaPaddingClipper` & `ExportGbaDecomp.java`**:
   - Atomically exports exact non-contiguous `func.getBody()` ranges to `functions.tsv` — clipping any `>= 64 B` contiguous `0x00` (`andeq r0, r0, r0` slide) or `0xFF` ROM padding run while preserving short `< 64 B` literal pools — before running a time-capped `decompiled.c.gz` + `decomp_meta.json` export.
+
+## Empirical Headless A/B Benchmark (`v0.1.2` vs `v0.2.0`)
+
+Static-only Ghidra 12.1.3 headless runs (`GHIDRA_HEADLESS_MAXMEM=4G`, no CDL seeds, speculative analyzers disabled) across four compiler families:
+
+| Game Code | Compiler Family | Version | Functions | `code_static` (B) | Switches | `__call_via_rX` | ProDG Veneers | BIOS / Runtime | `-O0` Frames |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `AMTE` | `agbcc` (GCC 2.95) | `v0.1.2` | 2,088 | 250,190 | 235 | 0 | 0 | 0 / 0 | 0 |
+| `AMTE` | `agbcc` (GCC 2.95) | `v0.2.0` | **2,094** | **253,754** | **236** | **15** | 0 | **2 / 5** | 0 |
+| `AJJE` | SN Systems ProDG | `v0.1.2` | 284 | 29,256 | 22 | 0 | 0 | 0 / 0 | 0 |
+| `AJJE` | SN Systems ProDG | `v0.2.0` | 284 | 29,256 | 22 | **15** | **7** | **3 / 7** | 0 |
+| `BG3E` | ARM ADS 1.x C++ | `v0.1.2` | 359 | 32,940 | 0 | 0 | 0 | 0 / 0 | 0 |
+| `BG3E` | ARM ADS 1.x C++ | `v0.2.0` | 359 | 32,940 | 0 | **8** | 0 | **0 / 3** | 0 |
+| `BPTE` | `agbcc` (`-O0`) | `v0.1.2` | 185 | 36,382 | 20 | 0 | 0 | 0 / 0 | 17 |
+| `BPTE` | `agbcc` (`-O0`) | `v0.2.0` | **194** | **37,368** | 20 | **15** | 0 | **3 / 4** | **26** |
 
 ## Requirements
 
