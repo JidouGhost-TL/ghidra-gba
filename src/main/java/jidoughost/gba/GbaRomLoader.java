@@ -19,6 +19,9 @@ import ghidra.framework.options.Options;
 import ghidra.program.database.mem.FileBytes;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressSpace;
+import ghidra.program.model.data.ArrayDataType;
+import ghidra.program.model.data.ByteDataType;
+import ghidra.program.model.data.DataType;
 import ghidra.program.model.lang.LanguageCompilerSpecPair;
 import ghidra.program.model.lang.Register;
 import ghidra.program.model.lang.RegisterValue;
@@ -48,6 +51,43 @@ public class GbaRomLoader extends AbstractLibrarySupportLoader {
     public static final String LANG_ID = "ARM:LE:32:v4t";
     public static final String COMPILER_SPEC = "default";
     public static final String OPTIONS_CATEGORY = "GBA";
+
+    /** Start offset (relative to cartridge base) of protected non-code header data. */
+    public static final int HEADER_DATA_OFFSET = GbaHardware.LOGO_OFFSET; // 0x04
+    /** Byte length of protected non-code header data (0x04..0xBF inclusive = 188 bytes). */
+    public static final int HEADER_DATA_LENGTH = GbaHardware.HEADER_SIZE - GbaHardware.LOGO_OFFSET; // 0xBC
+
+    /** Typed byte-array segments covering 0x04..0xBF contiguously to prevent header/logo disassembly. */
+    public record HeaderFieldSpan(int offset, int length, String label) {
+    }
+
+    public static final List<HeaderFieldSpan> HEADER_DATA_SPANS = List.of(
+        new HeaderFieldSpan(GbaHardware.LOGO_OFFSET, GbaHardware.LOGO_LENGTH, "gba_hdr_logo"),
+        new HeaderFieldSpan(GbaHardware.TITLE_OFFSET, GbaHardware.TITLE_LENGTH, "gba_hdr_title"),
+        new HeaderFieldSpan(GbaHardware.GAME_CODE_OFFSET, GbaHardware.GAME_CODE_LENGTH, "gba_hdr_game_code"),
+        new HeaderFieldSpan(GbaHardware.MAKER_CODE_OFFSET, GbaHardware.MAKER_CODE_LENGTH, "gba_hdr_maker_code"),
+        new HeaderFieldSpan(GbaHardware.FIXED_VALUE_OFFSET, 1, "gba_hdr_fixed_96"),
+        new HeaderFieldSpan(GbaHardware.UNIT_CODE_OFFSET, 1, "gba_hdr_unit_code"),
+        new HeaderFieldSpan(GbaHardware.DEVICE_TYPE_OFFSET, 1, "gba_hdr_device_type"),
+        new HeaderFieldSpan(0xB5, 7, "gba_hdr_reserved_b5"),
+        new HeaderFieldSpan(GbaHardware.SOFTWARE_VERSION_OFFSET, 1, "gba_hdr_version"),
+        new HeaderFieldSpan(GbaHardware.HEADER_CHECKSUM_OFFSET, 1, "gba_hdr_checksum"),
+        new HeaderFieldSpan(0xBE, 2, "gba_hdr_reserved_be")
+    );
+
+    /**
+     * Speculative Ghidra analyzers disabled by default on GBA ROMs to prevent
+     * false-positive disassembly of compressed graphics, audio banks, and asset tables.
+     */
+    public static final List<String> SPECULATIVE_ANALYZERS = List.of(
+        "Function Start Pre Search",
+        "Function Start Search",
+        "Function Start Search After Code",
+        "Function Start Search After Data",
+        "ARM Constant Reference Analyzer",
+        "Aggressive Instruction Finder",
+        "ARM Aggressive Instruction Finder"
+    );
 
     @Override
     public String getName() {
@@ -115,18 +155,28 @@ public class GbaRomLoader extends AbstractLibrarySupportLoader {
             // 2) Pre-label all canonical GBA MMIO and video RAM symbols
             int labeled = labelMmioRegisters(program);
 
-            // 3) Annotate the 192-byte cartridge header at 0x08000000
+            // 3) Protect 0x08000004..0x080000BF as typed data & annotate the 192-byte cartridge header
+            protectHeaderData(program, GbaHardware.ROM_BASE);
             annotateHeader(program, space, hdr, mappedRomLen);
 
-            // 4) Seed primary ARM crt0 entry (0x08000000) and multi-cart secondary entries
+            // 4) Disable speculative analyzers that over-disassemble asset/audio/compressed regions
+            int disabledAnalyzers = disableSpeculativeAnalyzers(program);
+
+            // 5) Seed primary ARM crt0 entry (0x08000000) and multi-cart secondary entries
             Map<Address, GbaCdlSeeder.Seed> entrySeeds = new LinkedHashMap<>();
             Address primaryEntry = space.getAddress(GbaHardware.ROM_BASE);
             entrySeeds.put(primaryEntry, new GbaCdlSeeder.Seed(primaryEntry, false, "gba_rom_entry"));
             int multiCartCount = GbaCdlSeeder.detectMultiCartEntries(program, entrySeeds, monitor);
+            for (Address entryAddr : entrySeeds.keySet()) {
+                long off = entryAddr.getOffset();
+                if (off != GbaHardware.ROM_BASE) {
+                    protectHeaderData(program, off);
+                }
+            }
 
             seedArmEntries(program, entrySeeds, monitor);
 
-            // 5) Record GBA metadata options on the program
+            // 6) Record GBA metadata options on the program
             Options gbaOpts = program.getOptions(OPTIONS_CATEGORY);
             gbaOpts.setString("Title", hdr.title());
             gbaOpts.setString("Game Code", hdr.gameCode());
@@ -136,9 +186,9 @@ public class GbaRomLoader extends AbstractLibrarySupportLoader {
             gbaOpts.setInt("Multi-Cart Entries", multiCartCount);
 
             settings.log().appendMsg(String.format(
-                "GbaRomLoader: loaded %d bytes at 0x%08X (code=%s maker=%s ver=%d mmio_labels=%d multicart_entries=%d)",
+                "GbaRomLoader: loaded %d bytes at 0x%08X (code=%s maker=%s ver=%d mmio_labels=%d multicart_entries=%d disabled_speculative=%d)",
                 mappedRomLen, GbaHardware.ROM_BASE, hdr.gameCode(), hdr.makerCode(),
-                hdr.softwareVersion(), labeled, multiCartCount
+                hdr.softwareVersion(), labeled, multiCartCount, disabledAnalyzers
             ));
         } catch (CancelledException e) {
             throw e;
@@ -190,6 +240,63 @@ public class GbaRomLoader extends AbstractLibrarySupportLoader {
             }
         }
         return labeled;
+    }
+
+    /**
+     * Define typed byte-array data covering {@code headerBase + 0x04 .. headerBase + 0xBF}
+     * (188 bytes: boot logo + cartridge header metadata) so Ghidra auto-analysis never
+     * disassembles the logo or header as ARM/Thumb instructions.
+     */
+    public static int protectHeaderData(Program program) {
+        return protectHeaderData(program, GbaHardware.ROM_BASE);
+    }
+
+    /** Define typed byte-array data covering {@code headerBase + 0x04 .. headerBase + 0xBF}. */
+    public static int protectHeaderData(Program program, long headerBase) {
+        Memory mem = program.getMemory();
+        AddressSpace space = program.getAddressFactory().getDefaultAddressSpace();
+        Address start = space.getAddress(headerBase + HEADER_DATA_OFFSET);
+        Address end = space.getAddress(headerBase + GbaHardware.HEADER_SIZE - 1L);
+        if (!mem.contains(start) || !mem.contains(end)) {
+            return 0;
+        }
+        Listing listing = program.getListing();
+        listing.clearCodeUnits(start, end, false);
+        int created = 0;
+        for (HeaderFieldSpan span : HEADER_DATA_SPANS) {
+            Address addr = space.getAddress(headerBase + span.offset());
+            DataType dt = (span.length() == 1)
+                ? ByteDataType.dataType
+                : new ArrayDataType(ByteDataType.dataType, span.length(), 1);
+            try {
+                listing.createData(addr, dt);
+                created++;
+            } catch (Exception ignored) {
+            }
+        }
+        return created;
+    }
+
+    /**
+     * Disable speculative Ghidra analyzers on a GBA ROM program to prevent runaway
+     * false-positive disassembly across graphics, audio, and compressed data regions.
+     */
+    public static int disableSpeculativeAnalyzers(Program program) {
+        Options analysisOpts = program.getOptions(Program.ANALYSIS_PROPERTIES);
+        return disableSpeculativeAnalyzers(analysisOpts);
+    }
+
+    /** Disable speculative Ghidra analyzers on the supplied {@code Analyzers} options object. */
+    public static int disableSpeculativeAnalyzers(Options analysisOptions) {
+        if (analysisOptions == null) {
+            return 0;
+        }
+        int disabled = 0;
+        for (String name : SPECULATIVE_ANALYZERS) {
+            analysisOptions.setBoolean(name, false);
+            disabled++;
+        }
+        return disabled;
     }
 
     private static void annotateHeader(Program program, AddressSpace space, GbaHardware.Header hdr, long romSize) {

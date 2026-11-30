@@ -14,11 +14,15 @@ import java.util.List;
 
 import ghidra.app.script.GhidraScript;
 import jidoughost.gba.GbaCdlSeeder;
+import jidoughost.gba.GbaRomLoader;
 
 public class SeedGbaCdlScript extends GhidraScript {
 
     @Override
     protected void run() throws Exception {
+        int hdrProtected = GbaRomLoader.protectHeaderData(currentProgram);
+        int disabledSpec = GbaRomLoader.disableSpeculativeAnalyzers(currentProgram);
+
         String[] args = getScriptArgs();
         List<File> files = new ArrayList<>();
 
@@ -39,6 +43,9 @@ public class SeedGbaCdlScript extends GhidraScript {
         }
 
         GbaCdlSeeder.SeedStats stats = GbaCdlSeeder.seedProgram(currentProgram, files, true, monitor);
-        println("SeedGbaCdlScript: " + stats.formatSummary());
+        println(String.format(
+            "SeedGbaCdlScript: hdr_spans=%d disabled_speculative=%d %s",
+            hdrProtected, disabledSpec, stats.formatSummary()
+        ));
     }
 }
