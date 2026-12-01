@@ -32,15 +32,27 @@ public class GbaVeneerAnalyzerTest {
 
     @Test
     public void testDecodeProdGVeneer() {
-        // Real AJJE veneer @ 0x08012904 -> pool @ 0x08012910 -> target 0x03000369 (Thumb 0x03000368)
+        // ProDG Thumb long-branch veneer @ 0x08012904 -> pool @ 0x08012910 -> target 0x03000369 (Thumb 0x03000368)
         GbaVeneerAnalyzer.ProdGTarget t = GbaVeneerAnalyzer.decodeProdGVeneer(0x08012904L, 0x03000369L);
+        assertNotNull(t);
         assertEquals(0x08012910L, t.poolAddr());
         assertEquals(0x03000368L, t.targetAddr());
         assertTrue(t.thumb());
 
-        // ARM ROM target (bit 0 = 0, mirror normalized)
+        // ARM ROM target (bit 0 = 0, 4-byte aligned, mirror normalized)
         GbaVeneerAnalyzer.ProdGTarget t2 = GbaVeneerAnalyzer.decodeProdGVeneer(0x08012904L, 0x0A010000L);
+        assertNotNull(t2);
         assertEquals(0x08010000L, t2.targetAddr());
         assertFalse(t2.thumb());
+
+        // Unaligned ARM target (bit 0 = 0, bit 1 = 1 -> 2-byte aligned only) must be rejected
+        assertNull(GbaVeneerAnalyzer.decodeProdGVeneer(0x08012904L, 0x08010002L));
+        assertNull(GbaVeneerAnalyzer.decodeProdGVeneer(0x08012904L, 0x0300036AL));
+
+        // 2-byte aligned Thumb target (bit 0 = 1, bit 1 = 1 -> 0x08010002 Thumb) is valid
+        GbaVeneerAnalyzer.ProdGTarget t3 = GbaVeneerAnalyzer.decodeProdGVeneer(0x08012904L, 0x08010003L);
+        assertNotNull(t3);
+        assertEquals(0x08010002L, t3.targetAddr());
+        assertTrue(t3.thumb());
     }
 }

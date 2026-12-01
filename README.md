@@ -36,7 +36,7 @@ Discuss Game Boy Advance reverse engineering, report bugs, or get help with your
   - Labels GCC 4-byte-nop (`bx rN; nop`), packed 2-byte Thumb, and ARM 4-byte `__call_via_rX` indirect-call veneers.
   - Resolves SN Systems ProDG Thumb long-branch veneers (`push {r0}; ldr r0, [pc, #8]; mov ip, r0; pop {r0}; bx ip`), typing the literal target pointer, wiring jump references, and linking ROM targets as thunks.
 - **`GbaRuntimeLibraryAnalyzer`** (`AbstractAnalyzer`, new in `v0.2.0`):
-  - Auto-labels canonical `libagbsyscall.a` Thumb `swi #N; bx lr` wrappers (`SoftReset`..`SoundGetJumpList`), `libgcc` Thumb/ARM `__divsi3`/`__udivsi3`/`__modsi3`/`__umodsi3`, `newlib` `memcpy`/`memset`, and ARM ADS `__rt_sdiv`/`__rt_udiv`/`__rt_udiv10`/`__rt_memcpy`/`__rt_memcpy_w`/`__rt_memclr`/`__rt_memclr_w` (including 4-byte Thumb-to-ARM `bx pc; nop` interworking stubs).
+  - Auto-labels canonical `libagbsyscall.a` Thumb `swi #N; bx lr` wrappers (`SoftReset`..`SoundGetJumpList`), `libgcc` Thumb `__divsi3`/`__udivsi3`/`__modsi3`/`__umodsi3` and ARM `__divsi3`, `newlib` `memcpy`/`memset`, and ARM ADS `__rt_sdiv`/`__rt_udiv`/`__rt_udiv10`/`__rt_memcpy`/`__rt_memcpy_w`/`__rt_memclr`/`__rt_memclr_w` + `__cpp_initialize__aeabi_` (including 4-byte Thumb-to-ARM `bx pc; nop` interworking stubs).
 - **`GbaO0FrameAnalyzer`** (`AbstractAnalyzer`, new in `v0.2.0`):
   - Recognizes unoptimized (`-O0`) Thumb frame-pointer prologues (`push {r7, lr}; mov r7, sp`) in already-disassembled code and creates clean function boundaries without re-enabling speculative scanning.
 - **`GbaCdlSeedAnalyzer` & `SeedGbaCdlScript.java`**:

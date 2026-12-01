@@ -2,6 +2,7 @@
 package jidoughost.gba;
 
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -12,12 +13,12 @@ import ghidra.app.services.AnalysisPriority;
 import ghidra.app.services.AnalyzerType;
 import ghidra.app.util.importer.MessageLog;
 import ghidra.program.model.address.Address;
+import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
 import ghidra.program.model.address.AddressSpace;
 import ghidra.program.model.data.Pointer32DataType;
 import ghidra.program.model.lang.Register;
 import ghidra.program.model.lang.RegisterValue;
-import ghidra.program.model.listing.CodeUnit;
 import ghidra.program.model.listing.CommentType;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.FunctionManager;
@@ -180,11 +181,15 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
     /**
      * Pure decoder for a ProDG Thumb long-branch veneer at {@code veneerAddr}.
      * Computes literal pool address {@code Align(veneerAddr + 6, 4) + 8} and decodes target/mode.
+     * Returns {@code null} if the decoded target is an unaligned ARM address ({@code !thumb && (target & 3) != 0}).
      */
     public static ProdGTarget decodeProdGVeneer(long veneerAddr, long rawTargetWord) {
         long poolAddr = ((veneerAddr + 6L) & ~3L) + 8L;
         boolean thumb = (rawTargetWord & 1L) != 0L;
         long target = GbaHardware.normalizeRomAddress(rawTargetWord & ~1L);
+        if (!thumb && (target & 3L) != 0L) {
+            return null;
+        }
         return new ProdGTarget(poolAddr, target, thumb);
     }
 
@@ -244,7 +249,7 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
         // Try GCC 4B-nop first (base = addrOff - reg * 4)
         long base4 = addrOff - (reg * 4L);
         if (!handledBases.contains(base4) && base4 >= GbaHardware.ROM_BASE) {
-            byte[] buf = readBytes(mem, space.getAddress(base4), 15 * 4);
+            byte[] buf = readAvailableBytes(mem, space.getAddress(base4), 15 * 4);
             int entries = detectCallViaTableEntries(buf, CallViaKind.GCC_THUMB_4B_NOP);
             if (entries >= 4 && reg < entries) {
                 handledBases.add(base4);
@@ -257,7 +262,7 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
         // Try packed 2B Thumb (base = addrOff - reg * 2)
         long base2 = addrOff - (reg * 2L);
         if (!handledBases.contains(base2) && base2 >= GbaHardware.ROM_BASE) {
-            byte[] buf = readBytes(mem, space.getAddress(base2), 8 * 2);
+            byte[] buf = readAvailableBytes(mem, space.getAddress(base2), 8 * 2);
             int entries = detectCallViaTableEntries(buf, CallViaKind.PACKED_THUMB_2B);
             if (entries >= 4 && reg < entries) {
                 handledBases.add(base2);
@@ -285,7 +290,7 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
         if (handledBases.contains(base) || base < GbaHardware.ROM_BASE || (base & 3L) != 0L) {
             return 0;
         }
-        byte[] buf = readBytes(mem, space.getAddress(base), 15 * 4);
+        byte[] buf = readAvailableBytes(mem, space.getAddress(base), 15 * 4);
         int entries = detectCallViaTableEntries(buf, CallViaKind.ARM_4B);
         if (entries >= 4 && reg < entries) {
             handledBases.add(base);
@@ -320,13 +325,17 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
                     }
                 } else {
                     Symbol primary = symTable.getPrimarySymbol(entryAddr);
-                    if (primary == null || primary.getSource() == SourceType.DEFAULT) {
+                    boolean hasCustomSymbol = (primary != null && primary.getSource() != SourceType.DEFAULT);
+                    if (!hasCustomSymbol) {
                         symTable.createLabel(entryAddr, symName, SourceType.ANALYSIS);
                         labeled++;
                     }
                     // If already disassembled at this stub, also create a clean function boundary
+                    // without overwriting an existing non-DEFAULT primary symbol.
                     if (listing.getInstructionAt(entryAddr) != null) {
-                        CreateFunctionCmd cf = new CreateFunctionCmd(symName, entryAddr, null, SourceType.ANALYSIS);
+                        CreateFunctionCmd cf = hasCustomSymbol
+                            ? new CreateFunctionCmd(entryAddr)
+                            : new CreateFunctionCmd(symName, entryAddr, null, SourceType.ANALYSIS);
                         cf.applyTo(program, monitor);
                     }
                 }
@@ -364,7 +373,13 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
             | ((wordBytes[3] & 0xFFL) << 24);
 
         ProdGTarget decoded = decodeProdGVeneer(veneerOff, rawTarget);
+        if (decoded == null) {
+            return false;
+        }
         long targetOff = decoded.targetAddr();
+        if (!decoded.thumb() && (targetOff & 3L) != 0L) {
+            return false;
+        }
 
         boolean inRom = GbaHardware.isRomAddress(targetOff) && !GbaHardware.isProtectedHeaderAddress(targetOff);
         boolean inRam = GbaHardware.isExecRamAddress(targetOff);
@@ -373,6 +388,9 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
         }
 
         Address targetAddr = space.getAddress(targetOff);
+        if (targetAddr.equals(veneerAddr)) {
+            return false;
+        }
         MemoryBlock targetBlock = mem.getBlock(targetAddr);
         if (targetBlock == null) {
             return false;
@@ -382,11 +400,12 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
             return false;
         }
 
-        // Type the literal pool entry as a 32-bit pointer if not already an instruction
-        CodeUnit poolCu = listing.getCodeUnitAt(poolAddr);
-        if (!(poolCu instanceof Instruction)) {
+        // Type the literal pool entry as a 32-bit pointer if it does not overlap any instruction
+        Address poolEnd = poolAddr.add(3L);
+        if (!(listing.getCodeUnitContaining(poolAddr) instanceof Instruction)
+                && !listing.getInstructions(new AddressSet(poolAddr, poolEnd), true).hasNext()) {
             try {
-                listing.clearCodeUnits(poolAddr, poolAddr.add(3L), false);
+                listing.clearCodeUnits(poolAddr, poolEnd, false);
                 listing.createData(poolAddr, Pointer32DataType.dataType);
             } catch (Exception ignored) {
             }
@@ -396,9 +415,11 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
         Address bxAddr = veneerAddr.add(8L);
         refMgr.addMemoryReference(bxAddr, targetAddr, RefType.UNCONDITIONAL_JUMP, SourceType.ANALYSIS, 0);
 
-        // Ensure veneer function exists
-        Function veneerFunc = funcMgr.getFunctionAt(veneerAddr);
-        if (veneerFunc == null) {
+        // Ensure veneer function exists unless veneerAddr is strictly inside another function body
+        Function containing = funcMgr.getFunctionContaining(veneerAddr);
+        boolean strictlyNested = (containing != null && !containing.getEntryPoint().equals(veneerAddr));
+        Function veneerFunc = strictlyNested ? null : funcMgr.getFunctionAt(veneerAddr);
+        if (!strictlyNested && veneerFunc == null) {
             CreateFunctionCmd cf = new CreateFunctionCmd(veneerAddr);
             cf.applyTo(program, monitor);
             veneerFunc = funcMgr.getFunctionAt(veneerAddr);
@@ -406,7 +427,7 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
 
         // If target is in initialized ROM, disassemble and link thunk
         if (inRom && targetBlock.isInitialized()) {
-            if (listing.getInstructionAt(targetAddr) == null) {
+            if (listing.getInstructionContaining(targetAddr) == null) {
                 try {
                     if (tmode != null) {
                         BigInteger tv = decoded.thumb() ? BigInteger.ONE : BigInteger.ZERO;
@@ -423,7 +444,8 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
                 cfTarget.applyTo(program, monitor);
                 targetFunc = funcMgr.getFunctionAt(targetAddr);
             }
-            if (veneerFunc != null && targetFunc != null && !veneerFunc.isThunk()) {
+            if (veneerFunc != null && targetFunc != null && !veneerFunc.isThunk()
+                    && !targetFunc.equals(veneerFunc)) {
                 try {
                     veneerFunc.setThunkedFunction(targetFunc);
                 } catch (Exception ignored) {
@@ -464,6 +486,28 @@ public class GbaVeneerAnalyzer extends AbstractAnalyzer {
             byte[] buf = new byte[len];
             int got = mem.getBytes(addr, buf);
             return (got == len) ? buf : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static byte[] readAvailableBytes(Memory mem, Address addr, int maxLen) {
+        try {
+            MemoryBlock block = mem.getBlock(addr);
+            if (block == null || !block.isInitialized()) {
+                return null;
+            }
+            long avail = block.getEnd().subtract(addr) + 1L;
+            if (avail <= 0L) {
+                return null;
+            }
+            int toRead = (int) Math.min(maxLen, avail);
+            byte[] buf = new byte[toRead];
+            int got = mem.getBytes(addr, buf);
+            if (got <= 0) {
+                return null;
+            }
+            return (got == toRead) ? buf : Arrays.copyOf(buf, got);
         } catch (Exception e) {
             return null;
         }

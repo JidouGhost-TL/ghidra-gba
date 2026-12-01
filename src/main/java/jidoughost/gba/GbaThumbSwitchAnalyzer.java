@@ -14,6 +14,7 @@ import ghidra.app.services.AnalysisPriority;
 import ghidra.app.services.AnalyzerType;
 import ghidra.app.util.importer.MessageLog;
 import ghidra.program.model.address.Address;
+import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
 import ghidra.program.model.address.AddressSpace;
 import ghidra.program.model.data.ArrayDataType;
@@ -22,7 +23,6 @@ import ghidra.program.model.data.DataType;
 import ghidra.program.model.data.Pointer32DataType;
 import ghidra.program.model.lang.Register;
 import ghidra.program.model.lang.RegisterValue;
-import ghidra.program.model.listing.CodeUnit;
 import ghidra.program.model.listing.CommentType;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Instruction;
@@ -163,6 +163,9 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
                     continue;
                 }
                 tableAddrOff = GbaHardware.normalizeRomAddress(rawPtr);
+                if ((tableAddrOff & 3L) != 0L) {
+                    continue;
+                }
             }
 
             Address tableAddr = space.getAddress(tableAddrOff);
@@ -195,7 +198,7 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
             for (long tOff : targetOffsets) {
                 uniqueTargets.add(space.getAddress(tOff));
             }
-            if (uniqueTargets.isEmpty()) {
+            if (uniqueTargets.size() < 2) {
                 continue;
             }
 
@@ -212,7 +215,7 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
                 refMgr.addMemoryReference(
                     dispatchAddr, targetAddr, RefType.COMPUTED_JUMP, SourceType.ANALYSIS, 0
                 );
-                if (listing.getInstructionAt(targetAddr) == null) {
+                if (listing.getInstructionContaining(targetAddr) == null) {
                     disassembleThumbTarget(program, ctx, tmode, targetAddr, monitor);
                 }
             }
@@ -324,6 +327,9 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
         } else {
             return null;
         }
+        if (rZ == rX) {
+            return null;
+        }
 
         // i1: ldr rZ, [pc, #imm8*4]
         if ((hw1 & 0xF800) != 0x4800 || ((hw1 >>> 8) & 0x7) != rZ) {
@@ -386,6 +392,9 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
         } else {
             return null;
         }
+        if (rS == rZ) {
+            return null;
+        }
 
         // i0: ldr rZ, [pc, #imm8*4]
         if ((hw0 & 0xF800) != 0x4800 || ((hw0 >>> 8) & 0x7) != rZ) {
@@ -440,6 +449,9 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
         } else {
             return null;
         }
+        if (rY == rD) {
+            return null;
+        }
 
         // i0: adr rD, [pc, #imm8*4] (0xA000 | (rD << 8) | imm8), imm8 typically 1 or 2
         if ((hw0 & 0xF800) != 0xA000 || ((hw0 >>> 8) & 0x7) != rD) {
@@ -466,7 +478,7 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
      * @return inferred case count in {@code [2, MAX_SWITCH_CASES]}, or {@code -1} if not found
      */
     public static int inferCaseCountFromGuard(int[] preHws, int count, int indexReg) {
-        if (preHws == null || count < 2 || indexReg < 0 || indexReg > 7) {
+        if (preHws == null || count < 2 || count > preHws.length || indexReg < 0 || indexReg > 7) {
             return -1;
         }
         int lastIdx = count - 1;
@@ -503,7 +515,8 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
             return -1;
         }
 
-        // Walk back up to 6 halfwords before condIdx for `cmp rY, #N` (0x2800 | (rY << 8) | N)
+        // Walk back up to 6 halfwords before condIdx for `cmp rY, #N` (0x2800 | (rY << 8) | N),
+        // stopping on any flag-clobbering or control-flow Thumb instruction.
         int cmpOpcode = 0x2800 | (indexReg << 8);
         int limit = Math.max(0, condIdx - 6);
         for (int i = condIdx - 1; i >= limit; i--) {
@@ -513,12 +526,43 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
                 int cases = addOne ? (n + 1) : n;
                 return (cases >= 2 && cases <= MAX_SWITCH_CASES) ? cases : -1;
             }
-            // Stop if we hit a branch or return
-            if ((hw & 0xF000) == 0xD000 || (hw & 0xF800) == 0xE000 || (hw & 0xFF87) == 0x4700) {
+            if (!isNonFlagSettingThumbInsn(hw)) {
                 break;
             }
         }
         return -1;
+    }
+
+    /**
+     * Returns true iff the 16-bit Thumb instruction {@code hw} does not modify CPSR flags
+     * and does not alter control flow (safe to step past when scanning back from a guard branch
+     * to its governing {@code cmp}).
+     */
+    private static boolean isNonFlagSettingThumbInsn(int hw) {
+        int hi4 = hw & 0xF000;
+        // ldr/str (reg offset, imm word/byte, imm halfword, sp-relative), adr/add sp, ldmia/stmia
+        if (hi4 == 0x5000 || hi4 == 0x6000 || hi4 == 0x7000
+                || hi4 == 0x8000 || hi4 == 0x9000 || hi4 == 0xA000 || hi4 == 0xC000) {
+            return true;
+        }
+        // PC-relative ldr Rd, [pc, #imm]
+        if ((hw & 0xF800) == 0x4800) {
+            return true;
+        }
+        // High-register add/mov (excluding cmp 0x45xx, bx 0x47xx, and writes to pc)
+        if ((hw & 0xFF00) == 0x4400 || (hw & 0xFF00) == 0x4600) {
+            return (hw & 0x0087) != 0x0087;
+        }
+        // add/sub sp, #imm
+        if ((hw & 0xFF00) == 0xB000) {
+            return true;
+        }
+        // push {rlist[, lr]}
+        if ((hw & 0xFE00) == 0xB400) {
+            return true;
+        }
+        // pop {rlist} without pc (0xBDxx pops pc and returns)
+        return (hw & 0xFF00) == 0xBC00;
     }
 
     private static List<Long> extractPointer32Targets(
@@ -532,9 +576,19 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
         int maxEntries = (boundedCount > 0) ? boundedCount : MAX_FALLBACK_CASES;
         List<Long> targets = new ArrayList<>();
         for (int i = 0; i < maxEntries; i++) {
-            long entryAddr = tableAddrOff + (i * 4L);
-            long raw = readU32(mem, space, entryAddr);
+            long entryOff = tableAddrOff + (i * 4L);
+            Address entryAddr = space.getAddress(entryOff);
+            if (!romBlock.contains(entryAddr) || !romBlock.contains(entryAddr.add(3L))) {
+                if (boundedCount > 0) {
+                    return List.of();
+                }
+                break;
+            }
+            long raw = readU32(mem, space, entryOff);
             if (raw < 0) {
+                if (boundedCount > 0) {
+                    return List.of();
+                }
                 break;
             }
             long norm = GbaHardware.normalizeRomAddress(raw & ~1L);
@@ -730,17 +784,13 @@ public class GbaThumbSwitchAnalyzer extends AbstractAnalyzer {
     ) {
         long totalBytes = (long) count * elemSize;
         Address endAddr = tableAddr.add(totalBytes - 1L);
-        if (listing.getInstructions(tableAddr, true).hasNext()) {
-            Instruction firstInsn = listing.getInstructionAfter(tableAddr.previous());
-            if (firstInsn != null && firstInsn.getAddress().compareTo(endAddr) <= 0) {
-                return;
-            }
+        if (listing.getCodeUnitContaining(tableAddr) instanceof Instruction) {
+            return;
+        }
+        if (listing.getInstructions(new AddressSet(tableAddr, endAddr), true).hasNext()) {
+            return;
         }
         try {
-            CodeUnit existing = listing.getCodeUnitAt(tableAddr);
-            if (existing instanceof Instruction) {
-                return;
-            }
             listing.clearCodeUnits(tableAddr, endAddr, false);
             DataType arr = new ArrayDataType(elemType, count, elemSize);
             listing.createData(tableAddr, arr);
