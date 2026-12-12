@@ -208,8 +208,9 @@ public class GbaRuntimeLibraryAnalyzer extends AbstractAnalyzer {
                 continue;
             }
 
-            // 1) Check libagbsyscall.a Thumb BIOS SWI wrapper: `swi #N; bx lr` (XX df 70 47)
-            GbaHardware.BiosSwi swi = matchBiosSwiWrapper(buf);
+            // 1) Check libagbsyscall.a Thumb (`swi #N; bx lr`) or ARM (`swi #N<<16; bx lr`) BIOS SWI wrapper
+            boolean wordAligned = (entry.getOffset() & 3L) == 0L;
+            GbaHardware.BiosSwi swi = matchBiosSwiWrapper(buf, wordAligned);
             if (swi != null) {
                 try {
                     func.setName(swi.name(), SourceType.ANALYSIS);
@@ -227,7 +228,7 @@ public class GbaRuntimeLibraryAnalyzer extends AbstractAnalyzer {
 
             // 2) Check standard runtime library signatures (direct or after 4B Thumb `bx pc` interworking header)
             if (got >= 12) {
-                RuntimeSignature sig = matchRuntimeSignature(buf, got, (entry.getOffset() & 3L) == 0L);
+                RuntimeSignature sig = matchRuntimeSignature(buf, got, wordAligned);
                 if (sig != null) {
                     try {
                         func.setName(sig.name(), SourceType.ANALYSIS);
@@ -250,17 +251,78 @@ public class GbaRuntimeLibraryAnalyzer extends AbstractAnalyzer {
         return true;
     }
 
-    /** Pure matcher for a Thumb {@code libagbsyscall.a} wrapper ({@code swi #N; bx lr} = {@code XX df 70 47}). */
+    /**
+     * Pure matcher for a Thumb ({@code swi #N; bx lr} = {@code XX df 70 47}) or ARM
+     * ({@code swi #N<<16; bx lr} = {@code 00 00 XX ef 1e ff 2f e1}) {@code libagbsyscall.a} BIOS SWI wrapper.
+     */
     public static GbaHardware.BiosSwi matchBiosSwiWrapper(byte[] entryBytes) {
+        return matchBiosSwiWrapper(entryBytes, true);
+    }
+
+    /**
+     * Pure matcher for Thumb or ARM BIOS SWI veneer thunks, enforcing 4-byte alignment for ARM stubs
+     * and supporting an optional 4-byte Thumb-to-ARM {@code bx pc; nop} interworking prefix.
+     */
+    public static GbaHardware.BiosSwi matchBiosSwiWrapper(byte[] entryBytes, boolean wordAligned) {
         if (entryBytes == null || entryBytes.length < 4) {
             return null;
         }
-        if ((entryBytes[1] & 0xFF) != 0xDF
-                || (entryBytes[2] & 0xFF) != 0x70
-                || (entryBytes[3] & 0xFF) != 0x47) {
+        // Thumb 4-byte stub: `swi #N; bx lr` (NN df 70 47)
+        if ((entryBytes[1] & 0xFF) == 0xDF
+                && (entryBytes[2] & 0xFF) == 0x70
+                && (entryBytes[3] & 0xFF) == 0x47) {
+            int swiNum = entryBytes[0] & 0xFF;
+            return GbaHardware.BIOS_SWIS.get(swiNum);
+        }
+        // ARM 8-byte stub (must be 4-byte aligned): `swi #(N<<16); bx lr` or `swi #N; bx lr`
+        if (wordAligned) {
+            GbaHardware.BiosSwi armSwi = matchArmBiosSwiWrapper(entryBytes, 0);
+            if (armSwi != null) {
+                return armSwi;
+            }
+            // Optional 4-byte Thumb-to-ARM `bx pc; nop` (`78 47 00 00` or `78 47 c0 46`) prefix
+            if (entryBytes.length >= 12
+                    && (entryBytes[0] & 0xFF) == 0x78
+                    && (entryBytes[1] & 0xFF) == 0x47) {
+                return matchArmBiosSwiWrapper(entryBytes, 4);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Match an 8-byte ARM BIOS SWI veneer thunk at {@code offset}:
+     * {@code swi #(N << 16); bx lr} ({@code 00 00 NN EF 1E FF 2F E1}) or
+     * {@code swi #N; bx lr} ({@code NN 00 00 EF 1E FF 2F E1}).
+     */
+    public static GbaHardware.BiosSwi matchArmBiosSwiWrapper(byte[] buf, int offset) {
+        if (buf == null || offset < 0 || offset + 8 > buf.length) {
             return null;
         }
-        int swiNum = entryBytes[0] & 0xFF;
+        // First word: unconditional ARM SWI (0xEFxxxxxx)
+        if ((buf[offset + 3] & 0xFF) != 0xEF) {
+            return null;
+        }
+        // Second word: ARM `bx lr` (0xE12FFF1E -> 1E FF 2F E1)
+        if ((buf[offset + 4] & 0xFF) != 0x1E
+                || (buf[offset + 5] & 0xFF) != 0xFF
+                || (buf[offset + 6] & 0xFF) != 0x2F
+                || (buf[offset + 7] & 0xFF) != 0xE1) {
+            return null;
+        }
+        int b0 = buf[offset] & 0xFF;
+        int b1 = buf[offset + 1] & 0xFF;
+        int b2 = buf[offset + 2] & 0xFF;
+        int swiNum;
+        if (b0 == 0 && b1 == 0) {
+            // Canonical GBA ARM encoding: swi #(N << 16)
+            swiNum = b2;
+        } else if (b1 == 0 && b2 == 0) {
+            // Fallback raw encoding: swi #N
+            swiNum = b0;
+        } else {
+            return null;
+        }
         return GbaHardware.BIOS_SWIS.get(swiNum);
     }
 

@@ -25,6 +25,44 @@ public class GbaRuntimeLibraryAnalyzerTest {
         assertNull(GbaRuntimeLibraryAnalyzer.matchBiosSwiWrapper(
             GbaRuntimeLibraryAnalyzer.hexToBytes("ffdf7047")
         ));
+
+        // ARM canonical `swi #(N << 16); bx lr` (00 00 NN EF 1E FF 2F E1)
+        GbaHardware.BiosSwi cpuSetArm = GbaRuntimeLibraryAnalyzer.matchBiosSwiWrapper(
+            GbaRuntimeLibraryAnalyzer.hexToBytes("00000bef1eff2fe1"), true
+        );
+        assertNotNull(cpuSetArm);
+        assertEquals("CpuSet", cpuSetArm.name());
+
+        GbaHardware.BiosSwi cpuFastSetArm = GbaRuntimeLibraryAnalyzer.matchBiosSwiWrapper(
+            GbaRuntimeLibraryAnalyzer.hexToBytes("00000cef1eff2fe1"), true
+        );
+        assertNotNull(cpuFastSetArm);
+        assertEquals("CpuFastSet", cpuFastSetArm.name());
+
+        GbaHardware.BiosSwi rlWramArm = GbaRuntimeLibraryAnalyzer.matchBiosSwiWrapper(
+            GbaRuntimeLibraryAnalyzer.hexToBytes("000014ef1eff2fe1"), true
+        );
+        assertNotNull(rlWramArm);
+        assertEquals("RLUnCompWram", rlWramArm.name());
+
+        // ARM raw `swi #N; bx lr` fallback (NN 00 00 EF 1E FF 2F E1)
+        GbaHardware.BiosSwi divArm = GbaRuntimeLibraryAnalyzer.matchBiosSwiWrapper(
+            GbaRuntimeLibraryAnalyzer.hexToBytes("060000ef1eff2fe1"), true
+        );
+        assertNotNull(divArm);
+        assertEquals("Div", divArm.name());
+
+        // ARM stubs must NOT match on non-4-byte-aligned addresses
+        assertNull(GbaRuntimeLibraryAnalyzer.matchBiosSwiWrapper(
+            GbaRuntimeLibraryAnalyzer.hexToBytes("00000bef1eff2fe1"), false
+        ));
+
+        // Thumb-to-ARM `bx pc; nop` prefix + ARM `swi #(0x13 << 16); bx lr`
+        GbaHardware.BiosSwi huffInterwork = GbaRuntimeLibraryAnalyzer.matchBiosSwiWrapper(
+            GbaRuntimeLibraryAnalyzer.hexToBytes("78470000000013ef1eff2fe1"), true
+        );
+        assertNotNull(huffInterwork);
+        assertEquals("HuffUnComp", huffInterwork.name());
     }
 
     @Test
