@@ -35,8 +35,16 @@ Discuss Game Boy Advance reverse engineering, report bugs, or get help with your
 - **`GbaVeneerAnalyzer`** (`AbstractAnalyzer`, new in `v0.2.0`):
   - Labels GCC 4-byte-nop (`bx rN; nop`), packed 2-byte Thumb, and ARM 4-byte `__call_via_rX` indirect-call veneers.
   - Resolves SN Systems ProDG Thumb long-branch veneers (`push {r0}; ldr r0, [pc, #8]; mov ip, r0; pop {r0}; bx ip`), typing the literal target pointer, wiring jump references, and linking ROM targets as thunks.
-- **`GbaRuntimeLibraryAnalyzer`** (`AbstractAnalyzer`, new in `v0.2.0`):
-  - Auto-labels canonical `libagbsyscall.a` Thumb `swi #N; bx lr` wrappers (`SoftReset`..`SoundGetJumpList`), `libgcc` Thumb `__divsi3`/`__udivsi3`/`__modsi3`/`__umodsi3` and ARM `__divsi3`, `newlib` `memcpy`/`memset`, and ARM ADS `__rt_sdiv`/`__rt_udiv`/`__rt_udiv10`/`__rt_memcpy`/`__rt_memcpy_w`/`__rt_memclr`/`__rt_memclr_w` + `__cpp_initialize__aeabi_` (including 4-byte Thumb-to-ARM `bx pc; nop` interworking stubs).
+- **`GbaRuntimeLibraryAnalyzer`** (`AbstractAnalyzer`, updated in `v0.3.0`):
+  - Auto-labels canonical `libagbsyscall.a` Thumb (`swi #N; bx lr`) and ARM (`swi #N<<16; bx lr`, including Thumb-to-ARM `bx pc; nop` interworking stubs) BIOS SWI veneer thunks (`SoftReset`..`SoundGetJumpList`, including `VBlankIntrWait`, `Div`, `Sqrt`, `CpuSet`, `CpuFastSet`, `BgAffineSet`, `ObjAffineSet`, `LZ77UnCompWram`, `LZ77UnCompVram`, `HuffUnComp`, `RLUnCompWram`, `RLUnCompVram`), `libgcc` Thumb/ARM div/mod, `newlib` `memcpy`/`memset`, and ARM ADS `__rt_*` + `__cpp_initialize__aeabi_`.
+- **`GbaAssetMapImporter`, `GbaAssetMapAnalyzer` & `ImportGbaAssetMapScript.java`** (new in `v0.3.0`):
+  - Imports `gbakit` `.asset-map.json` and `.asset-map.json.gz` (`formatkit.asset-map.v1`) files produced by `gbakit map generate`.
+  - Maps ROM offsets to `0x08000000 + offset`, creates bookmarks, plate comments, and `asset_<format>_<offset>` symbols, and defines non-code asset ranges as typed byte arrays (safely clearing bogus speculative non-entry disassembly so Ghidra does not mis-disassemble compressed graphics, palettes, or audio banks).
+- **`GbaCallbackTableAnalyzer`** (`AbstractAnalyzer`, new in `v0.3.0`):
+  - Scans unanalyzed 4-byte-aligned ROM data regions (skipping header, existing code, defined data, padding runs, and annotated `gbakit` non-code assets) for contiguous runs of `>= 4` valid ROM code pointers (`0x08000000..0x09FFFFFF`) targeting validated Thumb (`PUSH {..., lr}` `0xB5xx`) or ARM (`STMFD sp!, {..., lr}` `0xE92D4xxx` / `STR lr, [sp, #-4]!`) function prologues.
+  - Labels confirmed tables as `cb_table_<addr>`, types entries as 32-bit pointers, and disassembles + creates functions at newly discovered callback targets.
+- **`GbaSoundEngineAnalyzer`** (`AbstractAnalyzer`, new in `v0.3.0`):
+  - Detects and annotates 4-byte-aligned M4A/Sappy `"Smsh"` (`0x68736D53`) `SoundInfo.ident` literal-pool markers referenced by decoded instructions, labels `SOUND_INFO_PTR` (`0x03007FF0`) when confirmed, and classifies referencing routines (`m4aSoundMain`, `m4aSoundVSync`, `m4aSoundInit`, `m4aSoundVSyncOff`, `m4aSoundVSyncOn`) with zero false positives.
 - **`GbaO0FrameAnalyzer`** (`AbstractAnalyzer`, new in `v0.2.0`):
   - Recognizes unoptimized (`-O0`) Thumb frame-pointer prologues (`push {r7, lr}; mov r7, sp`) in already-disassembled code and creates clean function boundaries without re-enabling speculative scanning.
 - **`GbaCdlSeedAnalyzer` & `SeedGbaCdlScript.java`**:
@@ -83,13 +91,14 @@ export GHIDRA_INSTALL_DIR=/path/to/ghidra_12.1.3_PUBLIC
 export GHIDRA_HEADLESS_MAXMEM=4G
 $GHIDRA_INSTALL_DIR/support/analyzeHeadless <proj_dir> <project_name> \
   -import game.gba \
+  -preScript ImportGbaAssetMapScript.java game.asset-map.json.gz \
   -preScript SeedGbaCdlScript.java game.cdl.gz \
   -postScript ExportGbaDecomp.java out/decompiled.c.gz out/decomp_meta.json 15 240 out/functions.tsv
 ```
 
 > **Heap note (Ghidra 12.1.3):** Set `GHIDRA_HEADLESS_MAXMEM` (not `MAXMEM`) when analyzing large 16–32 MiB ROMs so `analyzeHeadless` does not default to a 2 GiB heap.
 
-In the GUI, you can also configure `.cdl`, `.cdl.gz`, or `.tsv` seed paths directly under **Analysis Options → GBA CDL/Trace Execution Evidence**.
+In the GUI, you can also configure `.asset-map.json[.gz]` paths under **Analysis Options → GBA gbakit Asset-Map Importer** and `.cdl`/`.cdl.gz`/`.tsv` seed paths under **Analysis Options → GBA CDL/Trace Execution Evidence**.
 
 ## License
 
